@@ -2,8 +2,8 @@
 Contributors: ankitmaru, siapanchal
 Tags: admin, enhancements, optimization, security, tweaks
 Requires at least: 5.6
-Tested up to: 7.1
-Stable tag: 3.0.0
+Tested up to: 7.2
+Stable tag: 3.0.1
 Requires PHP: 7.4
 License: GPLv2 or later
 License URI: http://www.gnu.org/licenses/gpl-2.0.html
@@ -204,6 +204,18 @@ UltimaKit does not contact any outside service unless you switch on a module tha
 
 == Changelog ==
 
+= 3.0.1 =
+
+* CHANGED: Tested with WordPress 7.2.
+* SECURITY: Post & Page Order's reorder endpoint accepted requests from anyone, so visitors could change the order of posts and pages. It now requires a user who can edit other people's posts, and checks each post.
+* SECURITY: Password Protection could be bypassed through its excluded URLs. A front-end URL that only looked like an excluded one, such as "/wp-admin/anything" or a path with ".." in it, skipped the password, and adding "?rest_route=/wp/v2/posts" then listed every post. The wp-admin/ and wp-login.php exclusions now apply only to those files, and REST API and sitemap requests made with a query parameter always need the password.
+* SECURITY: Broken Link Checker no longer requests links that point to private or reserved network addresses.
+* FIXED: Password Protection matched excluded URLs by their first characters, so excluding "/members" also left "/members-only" unprotected. Exclusions now match whole path segments: "/members" still covers "/members/page".
+* FIXED: Password Protection blocked WP-Cron, so scheduled posts were not published, and made WP-CLI commands print the password form.
+* FIXED: The first activation on a new site logged a "table doesn't exist" database error.
+* IMPROVED: The core files now follow the WordPress coding standards, and their output is escaped where it is printed.
+* Thanks to miyanialkesh7 on GitHub for the Post & Page Order, Broken Link Checker and Password Protection fixes.
+
 = 3.0.0 =
 
 **Pro modules are now free**
@@ -331,6 +343,9 @@ UltimaKit does not contact any outside service unless you switch on a module tha
 * NEW: Translations for 8 additional languages.
 
 == Upgrade Notice ==
+
+= 3.0.1 =
+Tested with WordPress 7.2. Fixes security issues in Post & Page Order, which let visitors reorder posts and pages, and in Password Protection, which could be bypassed.
 
 = 3.0.0 =
 Former Pro modules, including the WooCommerce and Gravity Forms ones, are now free; 24 unreliable Pro modules were retired. Also fixes security issues and a bug that could empty wp-config.php. Updating is strongly recommended.

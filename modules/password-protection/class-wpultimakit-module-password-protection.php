@@ -120,6 +120,7 @@ class UltimaKit_Module_Password_Protection extends UltimaKit_Module_Manager {
 			// Add admin bar information
 			add_action( 'admin_bar_menu', array( $this, 'add_admin_bar_info' ), 100 );
 
+			add_action( 'admin_notices', array( $this, 'notice_no_password' ) );
 		}
 	}
 
@@ -140,12 +141,10 @@ class UltimaKit_Module_Password_Protection extends UltimaKit_Module_Manager {
 		$arguments['ID']    = $this->ID;
 		$arguments['title'] = __( 'Password Protection Settings', 'ultimakit-for-wp' );
 
+		// There is no separate on/off setting: the module's own switch on the UltimaKit dashboard turns
+		// protection on and off. An "Enable password protection" checkbox here was never read, so sites
+		// stayed protected with it unticked.
 		$arguments['fields'] = array(
-			'enable_protection'  => array(
-				'type'  => 'checkbox',
-				'label' => __( 'Enable password protection for the entire website', 'ultimakit-for-wp' ),
-				'value' => $this->getModuleSettings( $this->ID, 'enable_protection' ),
-			),
 			'password'           => array(
 				'type'  => 'text',
 				'label' => __( 'Password', 'ultimakit-for-wp' ),
@@ -209,6 +208,12 @@ class UltimaKit_Module_Password_Protection extends UltimaKit_Module_Manager {
 	 */
 	public function initialize_protection() {
 
+		// WP-Cron and WP-CLI run tasks, not pages. Showing them the password form stopped scheduled
+		// posts and other cron events, and made every wp command print the form and exit.
+		if ( wp_doing_cron() || ( defined( 'WP_CLI' ) && WP_CLI ) ) {
+			return;
+		}
+
 		/*
 		 * Empty entries must be discarded. explode(',', '') yields array(''), and in PHP 8
 		 * strpos($haystack, '') returns 0, so a blank or trailing-comma exclusion list
@@ -223,8 +228,78 @@ class UltimaKit_Module_Password_Protection extends UltimaKit_Module_Manager {
 
 		$current_url = isset( $_SERVER['REQUEST_URI'] ) ? wp_unslash( $_SERVER['REQUEST_URI'] ) : '';
 
+		// A request runs the front end (index.php) unless it runs a file such as wp-login.php or one
+		// in wp-admin/. The front end answers every other URL, "/wp-admin/anything" included.
+		$runs_front_end = ! is_admin() && isset( $GLOBALS['pagenow'] ) && 'index.php' === $GLOBALS['pagenow'];
+
+		/*
+		 * Compare paths, not raw strings: stripping every slash and prefix-matching what
+		 * was left let any exclusion (including the default "wp-admin/") match unrelated
+		 * URLs that merely started with the same characters, e.g. "wp-admin/" also excluded
+		 * "/wp-admin-fake-page", and a site-configured exclusion like "/members" also
+		 * excluded "/members-only-secret". Matching whole path segments keeps what people
+		 * meant: an exclusion covers its own path and everything below it, with or without
+		 * a trailing slash, so "/members" still covers "/members/page".
+		 */
+		$request_path = '/' . ltrim( (string) wp_parse_url( $current_url, PHP_URL_PATH ), '/' );
+
+		// Exclusions are relative to the site: front-end URLs to the home URL, and wp-login.php and
+		// wp-admin/ to the folder WordPress is installed in, which can be a subfolder of it.
+		$site_path = '/' . trim( (string) wp_parse_url( $runs_front_end ? home_url() : site_url(), PHP_URL_PATH ), '/' );
+		if ( '/' !== $site_path && 0 === strpos( $request_path, $site_path . '/' ) ) {
+			$request_path = substr( $request_path, strlen( $site_path ) );
+		}
+
+		$request_query = (string) wp_parse_url( $current_url, PHP_URL_QUERY );
+		$request_uri   = $request_path . ( '' !== $request_query ? '?' . $request_query : '' );
+
+		/*
+		 * No exclusion covers these requests, because what they return does not depend on their path:
+		 * - "." and ".." segments, which the web server resolves before it picks the file to run while
+		 *   REQUEST_URI keeps them, so "/wp-admin/../?p=5" is a front-end request.
+		 * - REST API and sitemap requests made with the rest_route or sitemap parameter, which answer
+		 *   the same on any path: "/members/?rest_route=/wp/v2/posts" lists every post.
+		 */
+		// phpcs:disable WordPress.Security.NonceVerification -- Only checks whether the parameters are present.
+		$path_ignored = preg_match( '#(^|/)\.\.?(/|$)#', rawurldecode( $request_path ) )
+			|| isset( $_GET['rest_route'] ) || isset( $_POST['rest_route'] ) || isset( $_GET['sitemap'] );
+		// phpcs:enable
+
+		// Crawlers ask for robots.txt and browsers for favicon.ico, and both got the password page.
+		// Neither shows any content. Only the bare URLs pass: a query string could make WordPress
+		// answer something else.
+		if ( $runs_front_end && ! $path_ignored && '' === $request_query && in_array( $request_path, array( '/robots.txt', '/favicon.ico' ), true ) ) {
+			return;
+		}
+
 		foreach ( $excluded_urls as $url ) {
-			if ( strpos( str_replace( '/', '', $current_url ), str_replace( '/', '', $url ) ) === 0 ) {
+			$excluded = '/' . ltrim( $url, '/' );
+
+			// "/" leaves the whole site unprotected, as before.
+			if ( '/' === $excluded ) {
+				return;
+			}
+
+			if ( $path_ignored ) {
+				continue;
+			}
+
+			// Plain-permalink exclusions such as "?page_id=5" name a query string, so they match that exact URL.
+			if ( false !== strpos( $excluded, '?' ) ) {
+				if ( $request_uri === $excluded ) {
+					return;
+				}
+				continue;
+			}
+
+			$excluded = untrailingslashit( $excluded );
+
+			// Exclusions in wp-admin/ or of a .php file name files, so they only cover requests that run them.
+			if ( $runs_front_end && ( 0 === strpos( $excluded . '/', '/wp-admin/' ) || '.php' === substr( $excluded, -4 ) ) ) {
+				continue;
+			}
+
+			if ( $request_path === $excluded || 0 === strpos( $request_path, $excluded . '/' ) ) {
 				return;
 			}
 		}
@@ -261,13 +336,19 @@ class UltimaKit_Module_Password_Protection extends UltimaKit_Module_Manager {
 	 */
 	private function set_auth_cookie() {
 		$hash = hash( 'sha256', $this->getModuleSettings( $this->ID, 'password' ) . AUTH_SALT );
+
+		// On sites with a port ("localhost:8888") the Host header carries it, and browsers drop a
+		// cookie whose domain has a port, so the right password never let anyone in there.
+		$host = isset( $_SERVER['HTTP_HOST'] ) ? sanitize_text_field( wp_unslash( $_SERVER['HTTP_HOST'] ) ) : '';
+		$host = preg_replace( '/:\d+$/', '', $host );
+
 		setcookie(
 			$this->session_name,
 			$hash,
 			array(
 				'expires'  => time() + ( 30 * DAY_IN_SECONDS ),
 				'path'     => '/',
-				'domain'   => $_SERVER['HTTP_HOST'],
+				'domain'   => $host,
 				'secure'   => is_ssl(),
 				'httponly' => true,
 				'samesite' => 'Strict',
@@ -276,18 +357,35 @@ class UltimaKit_Module_Password_Protection extends UltimaKit_Module_Manager {
 	}
 
 	/**
+	 * Whether a password is saved. Without one, nobody can pass the form.
+	 *
+	 * @return bool
+	 */
+	private function has_password() {
+		return '' !== (string) $this->getModuleSettings( $this->ID, 'password' );
+	}
+
+	/**
 	 * Add admin bar information
+	 *
+	 * @param WP_Admin_Bar $wp_admin_bar The admin bar.
 	 */
 	public function add_admin_bar_info( $wp_admin_bar ) {
-		$status = $this->getModuleSettings( $this->ID, 'enable_protection' ) ? 'Active' : 'Inactive';
-		$color  = $this->getModuleSettings( $this->ID, 'enable_protection' ) ? '#4caf50' : '#dc3545';
+		if ( ! current_user_can( 'manage_options' ) ) {
+			return;
+		}
+
+		// This runs only while the module is on, and the site is protected whenever it is.
+		$has_password = $this->has_password();
+		$status       = $has_password ? __( 'Active', 'ultimakit-for-wp' ) : __( 'No password set', 'ultimakit-for-wp' );
+		$color        = $has_password ? '#4caf50' : '#dc3545';
 
 		$wp_admin_bar->add_node(
 			array(
 				'id'    => 'site-protection-status',
 				'title' => '<span class="ab-icon"></span>' .
-						'<span style="color: ' . $color . '">' . __( 'Protection', 'ultimakit-for-wp' ) . ': ' . $status . '</span>',
-				'href'  => '#',
+						'<span style="color: ' . esc_attr( $color ) . '">' . esc_html__( 'Protection', 'ultimakit-for-wp' ) . ': ' . esc_html( $status ) . '</span>',
+				'href'  => admin_url( 'admin.php?page=wp-ultimakit-dashboard' ),
 				'meta'  => array(
 					'title' => __( 'Site Protection Settings', 'ultimakit-for-wp' ),
 				),
@@ -296,10 +394,27 @@ class UltimaKit_Module_Password_Protection extends UltimaKit_Module_Manager {
 	}
 
 	/**
+	 * Tell admins that visitors can't get in while no password is set.
+	 */
+	public function notice_no_password() {
+		if ( $this->has_password() || ! current_user_can( 'manage_options' ) ) {
+			return;
+		}
+
+		printf(
+			'<div class="notice notice-warning"><p>%1$s <a href="%2$s">%3$s</a></p></div>',
+			esc_html__( 'Password Protection is on, but no password is set, so visitors can\'t get into the site.', 'ultimakit-for-wp' ),
+			esc_url( admin_url( 'admin.php?page=wp-ultimakit-dashboard' ) ),
+			esc_html__( 'Set a password in the Password Protection settings.', 'ultimakit-for-wp' )
+		);
+	}
+
+	/**
 	 * Show password protection form
 	 */
 	private function show_password_form() {
-		$error = false;
+		$error        = false;
+		$has_password = $this->has_password();
 
 		if ( isset( $_SERVER['REQUEST_METHOD'] ) && 'POST' === $_SERVER['REQUEST_METHOD'] && isset( $_POST['site_password'] ) ) {
 			$submitted = (string) wp_unslash( $_POST['site_password'] );
@@ -316,6 +431,24 @@ class UltimaKit_Module_Password_Protection extends UltimaKit_Module_Manager {
 			}
 		}
 
+		// This page stands in for every protected URL, so search engines must not index it and
+		// caches must not keep it.
+		if ( ! headers_sent() ) {
+			nocache_headers();
+			header( 'X-Robots-Tag: noindex, nofollow', true );
+		}
+
+		$default_message = __( 'This site is password protected. Please enter the password to access the site.', 'ultimakit-for-wp' );
+		$message         = trim( (string) $this->getModuleSettings( $this->ID, 'protection_message' ) );
+		if ( ! $has_password ) {
+			// No password can let anyone in, so don't ask visitors for one.
+			if ( '' === $message || $default_message === $message ) {
+				$message = __( 'This site is private.', 'ultimakit-for-wp' );
+			}
+		} elseif ( '' === $message ) {
+			$message = $default_message;
+		}
+
 		// Display the password form
 		?>
 		<!DOCTYPE html>
@@ -323,6 +456,7 @@ class UltimaKit_Module_Password_Protection extends UltimaKit_Module_Manager {
 		<head>
 			<meta charset="UTF-8">
 			<meta name="viewport" content="width=device-width, initial-scale=1.0">
+			<meta name="robots" content="noindex, nofollow">
 			<title><?php echo get_bloginfo( 'name' ); ?> <?php _e( 'Protected', 'ultimakit-for-wp' ); ?></title>
 			<style>
 				body {
@@ -381,14 +515,16 @@ class UltimaKit_Module_Password_Protection extends UltimaKit_Module_Manager {
 		<body>
 			<div class="protection-form">
 				<h2><?php echo get_bloginfo( 'name' ); ?></h2>
-				<div class="message"><?php echo esc_html( $this->getModuleSettings( $this->ID, 'protection_message' ) ); ?></div>
-				<?php if ( $error ) : ?>
-					<div class="error-message"><?php _e( 'Invalid password. Please try again.', 'ultimakit-for-wp' ); ?></div>
+				<div class="message"><?php echo esc_html( $message ); ?></div>
+				<?php if ( $has_password ) : ?>
+					<?php if ( $error ) : ?>
+						<div class="error-message"><?php esc_html_e( 'Invalid password. Please try again.', 'ultimakit-for-wp' ); ?></div>
+					<?php endif; ?>
+					<form method="post">
+						<input type="password" name="site_password" placeholder="<?php esc_attr_e( 'Enter password', 'ultimakit-for-wp' ); ?>" required>
+						<input type="submit" value="<?php esc_attr_e( 'Access Site', 'ultimakit-for-wp' ); ?>">
+					</form>
 				<?php endif; ?>
-				<form method="post">
-					<input type="password" name="site_password" placeholder="<?php _e( 'Enter password', 'ultimakit-for-wp' ); ?>" required>
-					<input type="submit" value="<?php _e( 'Access Site', 'ultimakit-for-wp' ); ?>">
-				</form>
 			</div>
 		</body>
 		</html>

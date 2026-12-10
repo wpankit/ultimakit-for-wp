@@ -325,7 +325,7 @@ class UltimaKit_Module_Post_Page_Order extends UltimaKit_Module_Manager {
 
 			foreach ( $items as $item ) {
 				try {
-					if ( empty( $item['id'] ) || ! is_numeric( $item['id'] ) || ! is_numeric( $item['order'] ) ) {
+					if ( empty( $item['id'] ) || ! isset( $item['order'] ) || ! is_numeric( $item['id'] ) || ! is_numeric( $item['order'] ) ) {
 						throw new \Exception( 'Item does not have a valid ID or order: ' . wp_json_encode( $item ) );
 					}
 

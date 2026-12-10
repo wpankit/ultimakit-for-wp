@@ -228,8 +228,9 @@ class UltimaKit_Module_Password_Protection extends UltimaKit_Module_Manager {
 		 * was left let any exclusion (including the default "wp-admin/") match unrelated
 		 * URLs that merely started with the same characters, e.g. "wp-admin/" also excluded
 		 * "/wp-admin-fake-page", and a site-configured exclusion like "/members" also
-		 * excluded "/members-only-secret". A trailing slash marks a directory exclusion
-		 * (its whole subtree); without one, only that exact path is excluded.
+		 * excluded "/members-only-secret". Matching whole path segments keeps what people
+		 * meant: an exclusion covers its own path and everything below it, with or without
+		 * a trailing slash, so "/members" still covers "/members/page".
 		 */
 		$request_path = '/' . ltrim( (string) wp_parse_url( $current_url, PHP_URL_PATH ), '/' );
 
@@ -239,14 +240,24 @@ class UltimaKit_Module_Password_Protection extends UltimaKit_Module_Manager {
 			$request_path = substr( $request_path, strlen( $site_path ) );
 		}
 
-		foreach ( $excluded_urls as $url ) {
-			$excluded_path = '/' . ltrim( $url, '/' );
+		$request_query = (string) wp_parse_url( $current_url, PHP_URL_QUERY );
+		$request_uri   = $request_path . ( '' !== $request_query ? '?' . $request_query : '' );
 
-			if ( $request_path === $excluded_path ) {
-				return;
+		foreach ( $excluded_urls as $url ) {
+			$excluded = '/' . ltrim( $url, '/' );
+
+			// Plain-permalink exclusions such as "?page_id=5" name a query string, so they match that exact URL.
+			if ( false !== strpos( $excluded, '?' ) ) {
+				if ( $request_uri === $excluded ) {
+					return;
+				}
+				continue;
 			}
 
-			if ( '/' === substr( $excluded_path, -1 ) && 0 === strpos( $request_path, $excluded_path ) ) {
+			$excluded = untrailingslashit( $excluded );
+
+			// "/" is the whole site, as before.
+			if ( '' === $excluded || $request_path === $excluded || 0 === strpos( $request_path, $excluded . '/' ) ) {
 				return;
 			}
 		}

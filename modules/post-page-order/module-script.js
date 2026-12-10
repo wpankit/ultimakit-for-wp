@@ -76,7 +76,9 @@ jQuery(function($){
       method: 'POST', 
       cache: 'no-cache',
       headers: {
-        // 'Content-Type': 'application/json',
+        // The REST API only honours the login cookie with this nonce; without it the
+        // request counts as logged out and the route's permission check refuses it.
+        'X-WP-Nonce': wpApiSettings.nonce
       },
       body: data
     });

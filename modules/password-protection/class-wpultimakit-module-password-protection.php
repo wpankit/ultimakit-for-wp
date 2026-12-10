@@ -209,6 +209,12 @@ class UltimaKit_Module_Password_Protection extends UltimaKit_Module_Manager {
 	 */
 	public function initialize_protection() {
 
+		// WP-Cron and WP-CLI run tasks, not pages. Showing them the password form stopped scheduled
+		// posts and other cron events, and made every wp command print the form and exit.
+		if ( wp_doing_cron() || ( defined( 'WP_CLI' ) && WP_CLI ) ) {
+			return;
+		}
+
 		/*
 		 * Empty entries must be discarded. explode(',', '') yields array(''), and in PHP 8
 		 * strpos($haystack, '') returns 0, so a blank or trailing-comma exclusion list
@@ -223,6 +229,10 @@ class UltimaKit_Module_Password_Protection extends UltimaKit_Module_Manager {
 
 		$current_url = isset( $_SERVER['REQUEST_URI'] ) ? wp_unslash( $_SERVER['REQUEST_URI'] ) : '';
 
+		// A request runs the front end (index.php) unless it runs a file such as wp-login.php or one
+		// in wp-admin/. The front end answers every other URL, "/wp-admin/anything" included.
+		$runs_front_end = ! is_admin() && isset( $GLOBALS['pagenow'] ) && 'index.php' === $GLOBALS['pagenow'];
+
 		/*
 		 * Compare paths, not raw strings: stripping every slash and prefix-matching what
 		 * was left let any exclusion (including the default "wp-admin/") match unrelated
@@ -234,8 +244,9 @@ class UltimaKit_Module_Password_Protection extends UltimaKit_Module_Manager {
 		 */
 		$request_path = '/' . ltrim( (string) wp_parse_url( $current_url, PHP_URL_PATH ), '/' );
 
-		// Exclusions like "wp-login.php" are relative to the site, so match them the same way on subdirectory installs.
-		$site_path = '/' . trim( (string) wp_parse_url( home_url(), PHP_URL_PATH ), '/' );
+		// Exclusions are relative to the site: front-end URLs to the home URL, and wp-login.php and
+		// wp-admin/ to the folder WordPress is installed in, which can be a subfolder of it.
+		$site_path = '/' . trim( (string) wp_parse_url( $runs_front_end ? home_url() : site_url(), PHP_URL_PATH ), '/' );
 		if ( '/' !== $site_path && 0 === strpos( $request_path, $site_path . '/' ) ) {
 			$request_path = substr( $request_path, strlen( $site_path ) );
 		}
@@ -243,8 +254,29 @@ class UltimaKit_Module_Password_Protection extends UltimaKit_Module_Manager {
 		$request_query = (string) wp_parse_url( $current_url, PHP_URL_QUERY );
 		$request_uri   = $request_path . ( '' !== $request_query ? '?' . $request_query : '' );
 
+		/*
+		 * No exclusion covers these requests, because what they return does not depend on their path:
+		 * - "." and ".." segments, which the web server resolves before it picks the file to run while
+		 *   REQUEST_URI keeps them, so "/wp-admin/../?p=5" is a front-end request.
+		 * - REST API and sitemap requests made with the rest_route or sitemap parameter, which answer
+		 *   the same on any path: "/members/?rest_route=/wp/v2/posts" lists every post.
+		 */
+		// phpcs:disable WordPress.Security.NonceVerification -- Only checks whether the parameters are present.
+		$path_ignored = preg_match( '#(^|/)\.\.?(/|$)#', rawurldecode( $request_path ) )
+			|| isset( $_GET['rest_route'] ) || isset( $_POST['rest_route'] ) || isset( $_GET['sitemap'] );
+		// phpcs:enable
+
 		foreach ( $excluded_urls as $url ) {
 			$excluded = '/' . ltrim( $url, '/' );
+
+			// "/" leaves the whole site unprotected, as before.
+			if ( '/' === $excluded ) {
+				return;
+			}
+
+			if ( $path_ignored ) {
+				continue;
+			}
 
 			// Plain-permalink exclusions such as "?page_id=5" name a query string, so they match that exact URL.
 			if ( false !== strpos( $excluded, '?' ) ) {
@@ -256,8 +288,12 @@ class UltimaKit_Module_Password_Protection extends UltimaKit_Module_Manager {
 
 			$excluded = untrailingslashit( $excluded );
 
-			// "/" is the whole site, as before.
-			if ( '' === $excluded || $request_path === $excluded || 0 === strpos( $request_path, $excluded . '/' ) ) {
+			// Exclusions in wp-admin/ or of a .php file name files, so they only cover requests that run them.
+			if ( $runs_front_end && ( 0 === strpos( $excluded . '/', '/wp-admin/' ) || '.php' === substr( $excluded, -4 ) ) ) {
+				continue;
+			}
+
+			if ( $request_path === $excluded || 0 === strpos( $request_path, $excluded . '/' ) ) {
 				return;
 			}
 		}

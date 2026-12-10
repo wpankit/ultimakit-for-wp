@@ -212,6 +212,11 @@ UltimaKit does not contact any outside service unless you switch on a module tha
 * SECURITY: Broken Link Checker no longer requests links that point to private or reserved network addresses.
 * FIXED: Password Protection matched excluded URLs by their first characters, so excluding "/members" also left "/members-only" unprotected. Exclusions now match whole path segments: "/members" still covers "/members/page".
 * FIXED: Password Protection blocked WP-Cron, so scheduled posts were not published, and made WP-CLI commands print the password form.
+* CHANGED: Password Protection's "Enable password protection" checkbox is gone. It never did anything: the site is protected whenever the module is on, and that doesn't change. To remove protection, switch the module off. The admin bar now shows the right status.
+* FIXED: With Password Protection on and no password saved, visitors got a password box that no password could open. They now see the site name and message without a box, and admins get a notice to set a password.
+* FIXED: Password Protection answered robots.txt and favicon.ico with the password page. They are now served as usual.
+* FIXED: On sites whose address includes a port, such as localhost:8888, browsers rejected Password Protection's cookie, so the right password didn't let visitors in.
+* IMPROVED: The password page asks search engines not to index it and caches not to store it, and shows the default message when none is saved.
 * FIXED: The first activation on a new site logged a "table doesn't exist" database error.
 * IMPROVED: The core files now follow the WordPress coding standards, and their output is escaped where it is printed.
 * Thanks to miyanialkesh7 on GitHub for the Post & Page Order, Broken Link Checker and Password Protection fixes.
